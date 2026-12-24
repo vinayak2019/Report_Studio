@@ -1,0 +1,86 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{font:15px system-ui,sans-serif;color:#182239;--purple:#5946bd;--line:#dce2ee}
+*{box-sizing:border-box}body{margin:0;padding:1px 2px 8px;background:transparent}
+#summary{display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:12px 16px;border:1px solid var(--line);border-radius:12px;background:#fff;margin-bottom:14px}
+#status{margin-left:auto;font-size:13px;color:#52627a}#notice{color:#805211;padding:8px 12px;background:#fff6dc;border:1px solid #f6df98;border-radius:8px;display:none;margin:10px 0}
+section{background:white;border:1px solid var(--line);border-radius:14px;margin-bottom:14px;overflow:hidden}
+.header{padding:18px 20px 12px} h2{font-size:18px;margin:0 0 6px}.prompt{white-space:pre-wrap;margin:0;color:#50617b;font-size:14px;line-height:1.5}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:8px 12px;background:#f3f5fb;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+button{font:inherit;cursor:pointer;border:1px solid #d5daea;border-radius:7px;background:#fff;color:#26334c;padding:6px 10px}
+button:hover{background:#ebe9fa;border-color:#afa5eb}button:disabled{opacity:.55;cursor:not-allowed}
+.edit{padding:18px 20px;min-height:180px;line-height:1.65;outline:none;overflow-wrap:anywhere}
+.edit:focus{box-shadow:inset 0 0 0 2px #b0a5ed}.edit:empty:before{content:"Type your response here…";color:#8792a5;pointer-events:none}
+.edit p,.edit div{margin:0 0 8px}.edit h2,.edit h3{margin:10px 0}.count{font-size:12px;color:#61718a;padding:8px 17px;text-align:right;border-top:1px solid #edf0f6}
+.actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:12px 0}.primary{background:var(--purple);border-color:var(--purple);color:white;font-weight:600;padding:10px 16px}.primary:hover{background:#4937a9}
+small{color:#50617b}#review{font-size:13px;color:#50617b}
+@media(max-width:600px){.header{padding:14px}.edit{padding:14px}#status{margin-left:0}.toolbar{padding:6px}}
+</style></head><body>
+<div id="summary"><strong id="progress">Report editor</strong><small id="clock">Elapsed 00:00</small><small id="visibility">Page visible</small><span id="status" role="status" aria-live="polite">Connecting…</span></div>
+<div id="notice" role="alert"></div><div id="sections"></div>
+<div class="actions"><button id="save">Save draft</button><button id="submit" class="primary">Submit final report</button></div><div id="review">Submission locks your report and creates its verification PDF.</div>
+<script>
+"use strict";
+const el=id=>document.getElementById(id);
+const post=(type,data={})=>window.parent.postMessage({isStreamlitMessage:true,type,...data},"*");
+const session=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now()).replace(/[^a-zA-Z0-9_-]/g,"");
+let state=null, revision=0, seq=0, eventId=0, events=[], inFlight=null, dirty=false, queued=false, submitted=false, submitQueued=false, initialized=false, stopped=false;
+let visibleMs=0,hiddenMs=0,lastTick=performance.now(),lastHidden=document.hidden, saveTimer, alertTimer, lastFocus=false;
+const editors=[];
+function account(){let now=performance.now(),delta=Math.max(0,now-lastTick);if(lastHidden)hiddenMs+=delta;else visibleMs+=delta;lastTick=now;lastHidden=document.hidden;}
+function resize(){post("streamlit:setFrameHeight",{height:Math.ceil(document.body.scrollHeight+8)});}
+new ResizeObserver(resize).observe(document.body);
+function notice(msg){el("notice").textContent=msg;el("notice").style.display="block";clearTimeout(alertTimer);alertTimer=setTimeout(()=>{el("notice").style.display="none";resize()},7000);resize()}
+function event(type){if(!initialized||submitted||stopped)return;account();events.push({id:++eventId,type,time:new Date().toISOString()});dirty=true;}
+function markChange(){dirty=true;progress();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),1800);el("status").textContent="Unsaved changes"}
+function progress(){let done=0;for(const e of editors){let words=e.innerText.trim().split(/\s+/).filter(Boolean).length;e.nextElementSibling.textContent=words+" words";if(words)done++}el("progress").textContent=done+" / "+editors.length+" sections complete";el("visibility").textContent=document.hidden?"Tab hidden":"Page visible"}
+function format(e,cmd,val){e.focus();document.execCommand(cmd,false,val||null);markChange()}
+function build(args){
+  state=args;revision=args.revision;initialized=true;
+  for(const [i,s] of args.sections.entries()){
+    let box=document.createElement("section");let head=document.createElement("div");head.className="header";
+    let h=document.createElement("h2");h.textContent=s.title;let p=document.createElement("p");p.className="prompt";p.textContent=s.prompt;head.append(h,p);
+    let toolbar=document.createElement("div");toolbar.className="toolbar";toolbar.setAttribute("aria-label","Formatting");
+    let edit=document.createElement("div");edit.className="edit";edit.contentEditable="true";edit.spellcheck=true;edit.setAttribute("role","textbox");edit.setAttribute("aria-multiline","true");edit.setAttribute("aria-label",s.title);edit.innerHTML=args.content[i]||"";
+    for(const [label,cmd,val,help] of [["B","bold","","Bold"],["I","italic","","Italic"],["U","underline","","Underline"],["x²","superscript","","Superscript"],["x₂","subscript","","Subscript"],["• List","insertUnorderedList","","Bulleted list"],["1. List","insertOrderedList","","Numbered list"],["Heading","formatBlock","h3","Heading"],["Text","formatBlock","p","Paragraph"],["Undo","undo","","Undo"],["Redo","redo","","Redo"]]){
+      let b=document.createElement("button");b.type="button";b.textContent=label;b.title=help;b.setAttribute("aria-label",help);b.onmousedown=x=>x.preventDefault();b.onclick=()=>format(edit,cmd,val);toolbar.append(b);
+    }
+    for(const kind of ["copy","paste","cut","drop"]){edit.addEventListener(kind,e=>{e.preventDefault();blocked(kind)});}
+    edit.addEventListener("beforeinput",e=>{let kind=({insertFromPaste:"paste",insertFromDrop:"drop",deleteByCut:"cut"})[e.inputType];if(kind){e.preventDefault();blocked(kind)}});
+    edit.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&["c","v","x"].includes(e.key.toLowerCase())){e.preventDefault();blocked({c:"copy",v:"paste",x:"cut"}[e.key.toLowerCase()])}});
+    edit.addEventListener("input",markChange);let count=document.createElement("div");count.className="count";
+    box.append(head,toolbar,edit,count);el("sections").append(box);editors.push(edit);
+  }
+  el("status").textContent="Draft ready";event("editor_open");progress();resize();flush();
+}
+let blockedLast={};
+function blocked(kind){notice(kind[0].toUpperCase()+kind.slice(1)+" is disabled in the report editor.");if(Date.now()-(blockedLast[kind]||0)>400){blockedLast[kind]=Date.now();event(kind+"_blocked");flush()}}
+function lock(value){for (const e of editors)e.contentEditable=value?"false":"true";for(const b of document.querySelectorAll("button"))b.disabled=value}
+function flush(){
+  if(!initialized||submitted||stopped)return;if(inFlight){queued=true;return}
+  account();let payload={session,seq:++seq,revision,content:editors.map(e=>e.innerHTML),visible:visibleMs/1000,hidden:hiddenMs/1000,events:events.slice(0,500),submit:submitQueued};
+  inFlight=payload;submitQueued=false;dirty=false;queued=false;el("status").textContent=payload.submit?"Submitting…":"Saving…";
+  post("streamlit:setComponentValue",{value:payload,dataType:"json"});
+}
+window.addEventListener("message",e=>{
+  if(e.source!==window.parent||e.data?.type!=="streamlit:render")return;
+  const args=e.data.args;if(!initialized){build(args);return}
+  const ack=args.ack||{};if(!inFlight)return;
+  if(ack.error&&!ack.ack){stopped=true;lock(false);el("save").disabled=true;el("submit").disabled=true;el("status").textContent="Save stopped";notice(ack.error);inFlight=null;return}
+  if(ack.ack!==inFlight.seq)return;
+  revision=ack.revision;let ids=new Set(inFlight.events.map(x=>x.id));events=events.filter(x=>!ids.has(x.id));inFlight=null;
+  if(ack.submitted){submitted=true;lock(true);el("status").textContent="Submitted";return}
+  if(ack.error){notice(ack.error);lock(false);}
+  el("status").textContent=dirty?"Unsaved changes":"Saved just now";
+  if(queued||submitQueued||events.length)flush();
+});
+document.addEventListener("visibilitychange",()=>{if(!initialized)return;event(document.hidden?"tab_hidden":"tab_visible");progress();flush()});
+window.addEventListener("blur",()=>{if(!initialized||!lastFocus)return;lastFocus=false;event("focus_lost");flush()});
+window.addEventListener("focus",()=>{if(!initialized||lastFocus)return;lastFocus=true;event("focus_returned");flush()});
+el("save").onclick=()=>flush();
+el("submit").onclick=()=>{if(editors.some(e=>!e.innerText.trim())){notice("Complete every section before submitting.");return}
+if(confirm("Submit this report? You will not be able to edit it afterward.")){submitQueued=true;lock(true);flush()}};
+setInterval(()=>{if(!initialized)return;account();let s=Math.max(0,Math.floor((Date.now()-state.started*1000)/1000));el("clock").textContent="Elapsed "+Math.floor(s/3600)+":"+String(Math.floor(s/60)%60).padStart(2,"0")+":"+String(s%60).padStart(2,"0");},1000);
+setInterval(()=>{if(initialized&&!submitted&&!stopped){if(inFlight){el("status").textContent="Waiting for server…";post("streamlit:setComponentValue",{value:inFlight,dataType:"json"})}else flush()}},12000);
+post("streamlit:componentReady",{apiVersion:1});resize();
+</script></body></html>
