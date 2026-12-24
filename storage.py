@@ -5,6 +5,7 @@ from sqlalchemy import (create_engine, MetaData, Table, Column, String, Text,
 from sqlalchemy.exc import IntegrityError
 import bleach
 from bs4 import BeautifulSoup
+from media import MAX_REPORT_HTML, validate_sections
 
 METADATA=MetaData()
 assignments=Table("assignments",METADATA,
@@ -21,8 +22,8 @@ reports=Table("reports",METADATA,
     Column("content",Text,nullable=False),Column("events",Text,nullable=False),
     Column("sessions",Text,nullable=False),Column("pdf",LargeBinary),Column("digest",String(64)))
 EVENTS={"editor_open","tab_hidden","tab_visible","focus_lost","focus_returned",
-        "paste_blocked","copy_blocked","cut_blocked","drop_blocked"}
-TAGS=["p","div","br","b","strong","i","em","u","s","strike","sub","sup","ul","ol","li","h2","h3","blockquote"]
+        "paste_blocked","copy_blocked","cut_blocked","drop_blocked","figure_added","table_added","media_removed"}
+TAGS=["p","div","br","b","strong","i","em","u","s","strike","sub","sup","ul","ol","li","h2","h3","blockquote","figure","figcaption","img","table","thead","tbody","tr","th","td"]
 def timestamp(t=None):
     return datetime.fromtimestamp(t if t is not None else time.time(),timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 def hashcode(v): return hashlib.sha256(v.strip().encode()).hexdigest()
@@ -32,7 +33,9 @@ def engine(url):
     e=create_engine(url,pool_pre_ping=True)
     METADATA.create_all(e)
     return e
-def clean(x): return bleach.clean(str(x)[:100000],tags=TAGS,attributes={},strip=True)
+def clean(x):
+    # Only validated, embedded image data is allowed; no event handlers, CSS or remote images.
+    return bleach.clean(str(x),tags=TAGS,attributes={"img":["src","alt"]},protocols=["data"],strip=True)
 def plain(x): return BeautifulSoup(x,"html.parser").get_text(" ",strip=True)
 def get(e,t,condition):
     with e.connect() as c:
@@ -88,7 +91,14 @@ def save(e,rid,payload,pdf_factory):
         a=c.execute(select(assignments).where(assignments.c.code==r["assignment"])).mappings().first()
         fields=payload.get("content",[])
         if not isinstance(fields,list) or len(fields)!=len(json.loads(a["sections"])): return {"error":"Invalid section count."}
-        fields=[clean(x) for x in fields]
+        try:
+            if any(not isinstance(x,str) for x in fields) or sum(len(x) for x in fields)>MAX_REPORT_HTML:
+                raise ValueError("Report exceeds the 12 MB content limit. Remove or resize figures.")
+            fields=[clean(x) for x in fields]
+            soups=[BeautifulSoup(x,"html.parser") for x in fields]
+            validate_sections(soups)
+        except ValueError as exc:
+            return {"ack":seq,"revision":r["revision"],"error":str(exc),"saved":False}
         now=time.time(); elapsed=max(0,now-r["start"]); existing=sessions.get(ses,{})
         def number(v):
             try:return max(0,min(elapsed,float(v)))
@@ -109,6 +119,9 @@ def save(e,rid,payload,pdf_factory):
             if not all(plain(x) for x in fields): error="Complete every report section before submitting."
             elif not a["is_open"]: error="This assignment is closed. Your draft has been saved."
             else:
+                try: validate_sections(soups,final=True)
+                except ValueError as exc: error=str(exc)
+            if not error:
                 vals["submitted"]=now
                 pdf=pdf_factory(dict(r,**vals),dict(a))
                 vals["pdf"]=pdf; vals["digest"]=hashlib.sha256(pdf).hexdigest()

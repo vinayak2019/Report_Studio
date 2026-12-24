@@ -2,7 +2,7 @@ from io import BytesIO
 from xml.sax.saxutils import escape
 from urllib.parse import urlencode
 from bs4 import BeautifulSoup, NavigableString
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, KeepTogether
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, KeepTogether, Image, Table, TableStyle
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import letter
@@ -14,6 +14,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from pathlib import Path
 import json
 from storage import metrics,duration,timestamp
+from media import image_bytes
 
 FONT=Path(__file__).parent/"fonts"
 if (FONT/"DejaVuSans.ttf").exists():
@@ -29,9 +30,10 @@ def inline(node):
     inner="".join(inline(child) for child in node.children)
     tag={"strong":"b","em":"i","strike":"strike","s":"strike","b":"b","i":"i","u":"u","sup":"super","sub":"sub"}.get(t)
     return f"<{tag}>{inner}</{tag}>" if tag else inner
-def flow_html(html,styles):
+def flow_html(html,styles,numbers=None):
+    if numbers is None: numbers={"figure":0,"table":0}
     soup=BeautifulSoup(html,"html.parser"); out=[]
-    blocks={"p","div","h2","h3","blockquote","ul","ol","li"}
+    blocks={"p","div","h2","h3","blockquote","ul","ol","li","figure"}
     def walk(nodes,style="body"):
         pending=""
         def flush():
@@ -42,7 +44,29 @@ def flow_html(html,styles):
         for node in nodes:
             if getattr(node,"name",None) in blocks:
                 flush(); t=node.name
-                if t in {"ul","ol"}:
+                if t=="figure":
+                    table=node.find("table")
+                    image=node.find("img")
+                    caption=node.find("figcaption")
+                    content=inline(caption) if caption else ""
+                    if table:
+                        numbers["table"]+=1
+                        cap=Paragraph(f"<b>Table {numbers['table']}.</b> {content}",styles["table_caption"])
+                        rows=table.find_all("tr")
+                        data=[[Paragraph(inline(cell) or " ",styles["cell_header"] if i==0 else styles["cell"]) for cell in row.find_all(["td","th"],recursive=False)] for i,row in enumerate(rows)]
+                        if data:
+                            width=len(data[0])
+                            body=Table([[cap]+[""]*(width-1)]+data,colWidths=[504/width]*width,repeatRows=2,splitByRow=1,splitInRow=1,hAlign="LEFT",spaceBefore=8)
+                            body.setStyle(TableStyle([("SPAN",(0,0),(-1,0)),("BACKGROUND",(0,1),(-1,1),colors.HexColor("#eeeaf9")),("GRID",(0,1),(-1,-1),0.4,colors.HexColor("#ccd3e1")),("VALIGN",(0,0),(-1,-1),"TOP"),("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5),("LEFTPADDING",(0,0),(-1,-1),6),("RIGHTPADDING",(0,0),(-1,-1),6)]))
+                            out.extend([body,Spacer(1,10)])
+                    elif image:
+                        numbers["figure"]+=1
+                        im=Image(BytesIO(image_bytes(image.get("src"))))
+                        scale=min(490/im.imageWidth,330/im.imageHeight,1)
+                        im.drawWidth=im.imageWidth*scale; im.drawHeight=im.imageHeight*scale; im.hAlign="CENTER"
+                        cap=Paragraph(f"<b>Figure {numbers['figure']}.</b> {content}",styles["figure_caption"])
+                        out.append(KeepTogether([Spacer(1,8),im,Spacer(1,5),cap]))
+                elif t in {"ul","ol"}:
                     for i,li in enumerate(node.find_all("li",recursive=False),1):
                         out.append(Paragraph((f"{i}. " if t=="ol" else "• ")+inline(li),styles["bullet"]))
                 elif t in {"h2","h3"}: walk(node.children,"heading")
@@ -61,14 +85,19 @@ def make_pdf(r,a,base):
       "section":ParagraphStyle("section",fontName=bold,fontSize=13,leading=17,textColor=purple,spaceBefore=15,spaceAfter=6,keepWithNext=True),
       "body":ParagraphStyle("body",fontName=regular,fontSize=10.5,leading=16,spaceAfter=7,wordWrap="CJK"),
       "heading":ParagraphStyle("heading",fontName=bold,fontSize=11,leading=15,spaceAfter=6,keepWithNext=True),
-      "bullet":ParagraphStyle("bullet",fontName=regular,fontSize=10.5,leading=15,leftIndent=12,spaceAfter=4)}
+      "bullet":ParagraphStyle("bullet",fontName=regular,fontSize=10.5,leading=15,leftIndent=12,spaceAfter=4),
+      "table_caption":ParagraphStyle("table_caption",fontName=regular,fontSize=10,leading=14,spaceBefore=10,spaceAfter=5,keepWithNext=True),
+      "figure_caption":ParagraphStyle("figure_caption",fontName=regular,fontSize=10,leading=14,spaceAfter=10),
+      "cell":ParagraphStyle("cell",fontName=regular,fontSize=9,leading=12,wordWrap="CJK"),
+      "cell_header":ParagraphStyle("cell_header",fontName=bold,fontSize=9,leading=12,wordWrap="CJK")}
     m=metrics(r)
     story=[Paragraph(escape(a["course"]),styles["meta"]),Paragraph(escape(a["title"]),styles["title"]),
            Paragraph("Student: "+escape(r["student"]),styles["meta"]),
            Paragraph("Submitted: "+timestamp(r["submitted"])+" | Report: "+r["id"],styles["meta"]),
            Paragraph("Elapsed: "+duration(m["elapsed"])+" | Observed page visible: "+duration(m["visible"]),styles["meta"])]
+    numbers={"figure":0,"table":0}
     for s,h in zip(json.loads(a["sections"]),json.loads(r["content"])):
-        story.append(Paragraph(escape(s["title"]),styles["section"])); story.extend(flow_html(h,styles))
+        story.append(Paragraph(escape(s["title"]),styles["section"])); story.extend(flow_html(h,styles,numbers))
     def footer(c,d):
         c.saveState(); c.setStrokeColor(colors.HexColor("#d7ddeb")); c.line(48,79,564,79)
         c.setFont(bold,8); c.setFillColor(dark); c.drawString(48,65,r["id"]+"  |  "+timestamp(r["submitted"]))

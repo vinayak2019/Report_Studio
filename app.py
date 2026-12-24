@@ -4,6 +4,8 @@ import streamlit as st
 import streamlit.components.v1 as components
 import storage as db
 from pdf_export import make_pdf
+from bs4 import BeautifulSoup
+from media import image_bytes
 
 st.set_page_config(page_title="Report Studio",page_icon="📝",layout="wide")
 st.markdown("""<style>
@@ -21,9 +23,19 @@ password=setting("INSTRUCTOR_PASSWORD","")
 url=setting("DATABASE_URL","")
 base=setting("PUBLIC_BASE_URL","http://localhost:8501" if local else "")
 if local and not url:url="sqlite:///report_studio.db"
-if not url or not password or (not local and (not url.startswith(("postgresql","postgres://")) or not base.startswith("https://") or len(str(password))<16)):
+problems=[]
+if not isinstance(url,str) or not url:problems.append("DATABASE_URL is missing or is not a quoted string.")
+elif not local and not url.startswith(("postgresql://","postgresql+psycopg://","postgres://")):problems.append("DATABASE_URL must be a PostgreSQL connection URL.")
+if not isinstance(password,str) or not password:problems.append("INSTRUCTOR_PASSWORD is missing or is not a quoted string.")
+elif not local and len(password)<16:problems.append("INSTRUCTOR_PASSWORD must be at least 16 characters.")
+if not local and (not isinstance(base,str) or not base.startswith("https://")):problems.append("PUBLIC_BASE_URL must start with https://.")
+if problems:
     st.title("Report Studio")
-    st.error("The app is not configured. Set DATABASE_URL, a strong INSTRUCTOR_PASSWORD, and PUBLIC_BASE_URL in Streamlit Secrets. For local testing only, set LOCAL_DEMO=true.")
+    st.error("The app is not configured. Contact the instructor or administrator.")
+    # Names and validation rules only; never display secret values or lengths.
+    with st.expander("Configuration diagnostics"):
+        for problem in problems:st.write(problem)
+        st.caption("Set values at the top level in Streamlit Secrets. Local testing only: LOCAL_DEMO=true.")
     st.stop()
 @st.cache_resource
 def connection(url):return db.engine(url)
@@ -84,7 +96,7 @@ if st.session_state.get("rid"):
                 st.session_state.ack={"error":"Database or PDF save failed. Keep this tab open and contact your instructor."}
                 st.session_state.last_payload=key
             st.rerun()
-    st.caption("Before leaving, use Save draft and wait for confirmation. One editing tab at a time.")
+    st.caption("Use + Figure for PNG/JPEG files and + Table for editable data. Type captions directly in their boxes. Before leaving, click Save draft and wait for confirmation.")
     if st.button("Leave report (save first)",key="leave"):logout()
     st.stop()
 
@@ -165,8 +177,25 @@ with tabs[0]:
                 download(selected);st.caption("Submitted "+db.timestamp(selected["submitted"]))
             else:st.caption("Draft, last saved "+db.timestamp(selected["updated"]))
             with st.expander("Report content"):
+                numbers={"figure":0,"table":0}
                 for s,h in zip(json.loads(chosen["sections"]),json.loads(selected["content"])):
-                    st.subheader(s["title"]);st.text(db.plain(h) or "(Blank)")
+                    st.subheader(s["title"])
+                    soup=BeautifulSoup(h,"html.parser")
+                    # Safe plain text plus a readable, numbered media preview.
+                    for fig in soup.find_all("figure"):
+                        table=fig.find("table"); img=fig.find("img"); cap=fig.find("figcaption")
+                        caption=cap.get_text(" ",strip=True) if cap else ""
+                        key="table" if table else "figure";numbers[key]+=1
+                        label=f"{key.title()} {numbers[key]}. {caption}"
+                        if table:
+                            st.caption(label)
+                            rows=[[cell.get_text(" ",strip=True) for cell in tr.find_all(["th","td"],recursive=False)] for tr in table.find_all("tr")]
+                            if rows:st.dataframe(rows,use_container_width=True,hide_index=True)
+                        elif img:
+                            try:st.image(image_bytes(img.get("src")),caption=label)
+                            except ValueError:st.warning("This figure is unavailable.")
+                        fig.replace_with(f"[{label}]")
+                    st.text(soup.get_text(" ",strip=True) or "(Blank)")
             log=json.loads(selected["events"])
             with st.expander("Activity event log"):
                 st.caption("Browser events are approximate and may have benign causes. Client timestamps are not independently verified.")

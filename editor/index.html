@@ -11,6 +11,17 @@ button{font:inherit;cursor:pointer;border:1px solid #d5daea;border-radius:7px;ba
 button:hover{background:#ebe9fa;border-color:#afa5eb}button:disabled{opacity:.55;cursor:not-allowed}
 .edit{padding:18px 20px;min-height:180px;line-height:1.65;outline:none;overflow-wrap:anywhere}
 .edit:focus{box-shadow:inset 0 0 0 2px #b0a5ed}.edit:empty:before{content:"Type your response here…";color:#8792a5;pointer-events:none}
+.edit figure{margin:16px 0;padding:12px;border:1px solid #dce2ee;border-radius:9px;background:#fcfcff;overflow-x:auto}
+.edit figure.selected{outline:2px solid #7866d0;outline-offset:2px}
+.edit figure img{max-width:100%;max-height:420px;object-fit:contain;display:block;margin:4px auto;user-select:none}
+.edit figcaption{margin:7px 0;padding:7px 9px;border:1px dashed #c2cbe1;border-radius:5px;font-size:14px;color:#33425c;min-height:34px;overflow-wrap:anywhere}
+.edit figcaption:before{content:attr(data-label) " ";font-weight:700;color:#4b3ca4}
+.edit figcaption:empty:after{content:"Type caption…";color:#8792a5}
+.edit table{width:100%;table-layout:fixed;border-collapse:collapse;min-width:300px;margin:4px 0}
+.edit th,.edit td{border:1px solid #bfc8dc;padding:8px;min-height:30px;vertical-align:top;overflow-wrap:anywhere}
+.edit th{background:#eeeaf9;font-weight:600;text-align:left}
+.edit td{background:white}.media-controls{background:#eef0f8;border-top:0}
+.media-controls button{font-size:13px}.media-controls select{font:inherit;border:1px solid #d5daea;background:white;border-radius:5px;padding:5px}
 .edit p,.edit div{margin:0 0 8px}.edit h2,.edit h3{margin:10px 0}.count{font-size:12px;color:#61718a;padding:8px 17px;text-align:right;border-top:1px solid #edf0f6}
 .actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin:12px 0}.primary{background:var(--purple);border-color:var(--purple);color:white;font-weight:600;padding:10px 16px}.primary:hover{background:#4937a9}
 small{color:#50617b}#review{font-size:13px;color:#50617b}
@@ -27,13 +38,106 @@ const session=(crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).
 let state=null, revision=0, seq=0, eventId=0, events=[], inFlight=null, dirty=false, queued=false, submitted=false, submitQueued=false, initialized=false, stopped=false;
 let visibleMs=0,hiddenMs=0,lastTick=performance.now(),lastHidden=document.hidden, saveTimer, alertTimer, lastFocus=false;
 const editors=[];
+let pendingUploads=0;
+const MAX_IMG=750000, MAX_HTML=12000000;
+function renumber(){
+  let fig=0,table=0;
+  for(const editor of editors)for(const block of editor.querySelectorAll("figure")){
+    const cap=block.querySelector("figcaption");
+    if(cap)cap.dataset.label=block.querySelector("table")?"Table "+(++table)+".":"Figure "+(++fig)+".";
+  }
+}
+function serialize(e){const clone=e.cloneNode(true);for(const f of clone.querySelectorAll("figure"))f.classList.remove("selected");return clone.innerHTML;}
+function addMedia(e,block){
+    const sel=window.getSelection();let top=sel.anchorNode;
+    if(top&&e.contains(top)){
+      while(top.parentNode&&top.parentNode!==e)top=top.parentNode;
+      if(top!==e&&top.parentNode===e)top.after(block);else e.append(block);
+    }else e.append(block);
+    const next=document.createElement("p");next.append(document.createElement("br"));block.after(next);
+    chooseMedia(e,block);
+    const cap=block.querySelector("figcaption");const range=document.createRange();range.selectNodeContents(cap);range.collapse(false);
+    e.focus();sel.removeAllRanges();sel.addRange(range);markChange();
+}
+function chooseMedia(e,block,cell=null){
+  for(const f of e.querySelectorAll("figure.selected"))f.classList.remove("selected");
+  e.media=block;e.cell=cell;
+  if(block)block.classList.add("selected");
+}
+function createTable(e,rows,cols){
+  if(document.querySelectorAll(".edit figure table").length>=20){notice("You can insert up to 20 tables.");return}
+  const block=document.createElement("figure"), cap=document.createElement("figcaption"), tab=document.createElement("table");
+  const head=tab.createTHead();const body=tab.createTBody();
+  for(let i=0;i<rows;i++){
+    const row=(i===0?head:body).insertRow();
+    for(let j=0;j<cols;j++){const cell=document.createElement(i===0?"th":"td");cell.append(document.createElement("br"));row.append(cell)}
+  }
+  block.append(cap,tab);addMedia(e,block);event("table_added");markChange();
+}
+async function insertImage(e,file){
+  if(!file)return;
+  if(!["image/png","image/jpeg"].includes(file.type)){notice("Choose a PNG or JPEG image.");return}
+  if(file.size>10*1024*1024){notice("Choose an image file under 10 MB.");return}
+  if(document.querySelectorAll(".edit figure img").length>=10){notice("You can insert up to 10 figures.");return}
+  pendingUploads++;let url;
+  try{
+    url=URL.createObjectURL(file);const img=new Image();img.src=url;await img.decode();
+    if(submitted||submitQueued||el("submit").disabled)return;
+    const scale=Math.min(1,1500/img.width,1500/img.height);
+    const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(img.width*scale));canvas.height=Math.max(1,Math.round(img.height*scale));const ctx=canvas.getContext("2d");
+    ctx.fillStyle="white";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+    let src=canvas.toDataURL(file.type==="image/png"?"image/png":"image/jpeg",.9);
+    if(src.length>MAX_IMG*4/3)src=canvas.toDataURL("image/jpeg",.83);
+    for(let quality=.72;src.length>MAX_IMG*4/3&&quality>=.36;quality-=.12)src=canvas.toDataURL("image/jpeg",quality);
+    if(src.length>MAX_IMG*4/3){notice("Figure is too large after compression. Reduce its dimensions.");return}
+    if(editors.reduce((n,x)=>n+serialize(x).length,0)+src.length>MAX_HTML){notice("Report exceeds the media size limit.");return}
+    const block=document.createElement("figure"), picture=document.createElement("img"), cap=document.createElement("figcaption");
+    picture.src=src;picture.alt="Uploaded report figure";picture.draggable=false;block.append(picture,cap);addMedia(e,block);event("figure_added");markChange();
+  }catch(err){notice("Could not read that image. Try another PNG or JPEG.");}
+  finally{pendingUploads--;if(url)URL.revokeObjectURL(url)}
+}
+function changeTable(e,action){
+  const block=e.media, tab=block?.querySelector("table");
+  if(!tab||!e.contains(block)){notice("Click a table cell first.");return}
+  const rows=Array.from(tab.rows),cols=rows[0].cells.length;
+  const cell=e.cell&&tab.contains(e.cell)?e.cell:null;
+  if(action==="rowadd"){
+    if(rows.length>=40){notice("Maximum 40 rows including header.");return}
+    const body=tab.tBodies[0]||tab.createTBody(),row=body.insertRow();for(let j=0;j<cols;j++)row.insertCell().append(document.createElement("br"));
+  }else if(action==="coladd"){
+    if(cols>=8){notice("Maximum 8 columns.");return}
+    rows.forEach((row,i)=>{const c=document.createElement(i===0?"th":"td");c.append(document.createElement("br"));row.append(c)});
+  }else if(action==="rowdel"){
+    if(!cell||cell.parentElement===rows[0]||rows.length<=2){notice("Select a body row; keep the header and at least one data row.");return}
+    if(!confirm("Delete selected row?"))return;cell.parentElement.remove();e.cell=null;
+  }else if(action==="coldel"){
+    if(!cell||cols<=1){notice("Select a column; at least one must remain.");return}
+    if(!confirm("Delete selected column?"))return;const i=cell.cellIndex;rows.forEach(row=>row.deleteCell(i));e.cell=null;
+  }
+  markChange();
+}
+function mediaBar(e){
+  const bar=document.createElement("div");bar.className="toolbar media-controls";bar.setAttribute("aria-label","Figures and tables");
+  const btn=(label,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.onmousedown=x=>x.preventDefault();b.onclick=fn;bar.append(b);return b};
+  const upload=document.createElement("input");upload.type="file";upload.accept="image/png,image/jpeg";upload.hidden=true;upload.onchange=()=>{insertImage(e,upload.files[0]);upload.value=""};bar.append(upload);
+  btn("+ Figure",()=>upload.click());
+  const rows=document.createElement("select"),cols=document.createElement("select");
+  rows.setAttribute("aria-label","Table data rows");cols.setAttribute("aria-label","Table columns");
+  for(let i=1;i<=15;i++)rows.add(new Option(i+" rows",String(i),false,i===3));
+  for(let i=1;i<=8;i++)cols.add(new Option(i+" cols",String(i),false,i===3));
+  bar.append(rows,cols);btn("+ Table",()=>createTable(e,Number(rows.value)+1,Number(cols.value)));
+  btn("+ Row",()=>changeTable(e,"rowadd"));btn("+ Column",()=>changeTable(e,"coladd"));
+  btn("− Row",()=>changeTable(e,"rowdel"));btn("− Column",()=>changeTable(e,"coldel"));
+  btn("Remove media",()=>{let f=e.media;if(!f||!e.contains(f)){notice("Click a figure or table first.");return}if(!confirm("Remove the selected figure or table?"))return;f.remove();chooseMedia(e,null);event("media_removed");markChange()});
+  return bar;
+}
 function account(){let now=performance.now(),delta=Math.max(0,now-lastTick);if(lastHidden)hiddenMs+=delta;else visibleMs+=delta;lastTick=now;lastHidden=document.hidden;}
 function resize(){post("streamlit:setFrameHeight",{height:Math.ceil(document.body.scrollHeight+8)});}
 new ResizeObserver(resize).observe(document.body);
 function notice(msg){el("notice").textContent=msg;el("notice").style.display="block";clearTimeout(alertTimer);alertTimer=setTimeout(()=>{el("notice").style.display="none";resize()},7000);resize()}
 function event(type){if(!initialized||submitted||stopped)return;account();events.push({id:++eventId,type,time:new Date().toISOString()});dirty=true;}
 function markChange(){dirty=true;progress();clearTimeout(saveTimer);saveTimer=setTimeout(()=>flush(),1800);el("status").textContent="Unsaved changes"}
-function progress(){let done=0;for(const e of editors){let words=e.innerText.trim().split(/\s+/).filter(Boolean).length;e.nextElementSibling.textContent=words+" words";if(words)done++}el("progress").textContent=done+" / "+editors.length+" sections complete";el("visibility").textContent=document.hidden?"Tab hidden":"Page visible"}
+function progress(){renumber();let done=0;for(const e of editors){let words=e.innerText.trim().split(/\s+/).filter(Boolean).length;e.nextElementSibling.textContent=words+" words";if(words)done++}el("progress").textContent=done+" / "+editors.length+" sections complete";el("visibility").textContent=document.hidden?"Tab hidden":"Page visible"}
 function format(e,cmd,val){e.focus();document.execCommand(cmd,false,val||null);markChange()}
 function build(args){
   state=args;revision=args.revision;initialized=true;
@@ -48,17 +152,19 @@ function build(args){
     for(const kind of ["copy","paste","cut","drop"]){edit.addEventListener(kind,e=>{e.preventDefault();blocked(kind)});}
     edit.addEventListener("beforeinput",e=>{let kind=({insertFromPaste:"paste",insertFromDrop:"drop",deleteByCut:"cut"})[e.inputType];if(kind){e.preventDefault();blocked(kind)}});
     edit.addEventListener("keydown",e=>{if((e.ctrlKey||e.metaKey)&&["c","v","x"].includes(e.key.toLowerCase())){e.preventDefault();blocked({c:"copy",v:"paste",x:"cut"}[e.key.toLowerCase()])}});
+    edit.addEventListener("click",ev=>{const block=ev.target.closest("figure");chooseMedia(edit,block,ev.target.closest("td,th"))});
+    edit.addEventListener("keyup",()=>{const n=window.getSelection().anchorNode;const elem=n?.nodeType===1?n:n?.parentElement;if(elem&&edit.contains(elem))chooseMedia(edit,elem.closest("figure"),elem.closest("td,th"))});
     edit.addEventListener("input",markChange);let count=document.createElement("div");count.className="count";
-    box.append(head,toolbar,edit,count);el("sections").append(box);editors.push(edit);
+    box.append(head,toolbar,mediaBar(edit),edit,count);el("sections").append(box);editors.push(edit);
   }
   el("status").textContent="Draft ready";event("editor_open");progress();resize();flush();
 }
 let blockedLast={};
 function blocked(kind){notice(kind[0].toUpperCase()+kind.slice(1)+" is disabled in the report editor.");if(Date.now()-(blockedLast[kind]||0)>400){blockedLast[kind]=Date.now();event(kind+"_blocked");flush()}}
-function lock(value){for (const e of editors)e.contentEditable=value?"false":"true";for(const b of document.querySelectorAll("button"))b.disabled=value}
+function lock(value){for (const e of editors)e.contentEditable=value?"false":"true";for(const b of document.querySelectorAll("button,select,input"))b.disabled=value}
 function flush(){
   if(!initialized||submitted||stopped)return;if(inFlight){queued=true;return}
-  account();let payload={session,seq:++seq,revision,content:editors.map(e=>e.innerHTML),visible:visibleMs/1000,hidden:hiddenMs/1000,events:events.slice(0,500),submit:submitQueued};
+  account();let payload={session,seq:++seq,revision,content:editors.map(serialize),visible:visibleMs/1000,hidden:hiddenMs/1000,events:events.slice(0,500),submit:submitQueued};
   inFlight=payload;submitQueued=false;dirty=false;queued=false;el("status").textContent=payload.submit?"Submitting…":"Saving…";
   post("streamlit:setComponentValue",{value:payload,dataType:"json"});
 }
@@ -68,7 +174,8 @@ window.addEventListener("message",e=>{
   const ack=args.ack||{};if(!inFlight)return;
   if(ack.error&&!ack.ack){stopped=true;lock(false);el("save").disabled=true;el("submit").disabled=true;el("status").textContent="Save stopped";notice(ack.error);inFlight=null;return}
   if(ack.ack!==inFlight.seq)return;
-  revision=ack.revision;let ids=new Set(inFlight.events.map(x=>x.id));events=events.filter(x=>!ids.has(x.id));inFlight=null;
+  revision=ack.revision;let ids=new Set(inFlight.events.map(x=>x.id));if(ack.saved!==false)events=events.filter(x=>!ids.has(x.id));inFlight=null;
+  if(ack.saved===false){dirty=true;queued=false;lock(false);el("status").textContent="Changes not saved";notice(ack.error);return}
   if(ack.submitted){submitted=true;lock(true);el("status").textContent="Submitted";return}
   if(ack.error){notice(ack.error);lock(false);}
   el("status").textContent=dirty?"Unsaved changes":"Saved just now";
@@ -78,7 +185,9 @@ document.addEventListener("visibilitychange",()=>{if(!initialized)return;event(d
 window.addEventListener("blur",()=>{if(!initialized||!lastFocus)return;lastFocus=false;event("focus_lost");flush()});
 window.addEventListener("focus",()=>{if(!initialized||lastFocus)return;lastFocus=true;event("focus_returned");flush()});
 el("save").onclick=()=>flush();
-el("submit").onclick=()=>{if(editors.some(e=>!e.innerText.trim())){notice("Complete every section before submitting.");return}
+el("submit").onclick=()=>{if(pendingUploads){notice("Wait for your figure to finish loading.");return}
+if(editors.some(e=>Array.from(e.querySelectorAll("figure")).some(f=>!f.querySelector("figcaption")?.textContent.trim()))){notice("Enter a caption for every figure and table.");return}
+if(editors.some(e=>!e.innerText.trim())){notice("Complete every section before submitting.");return}
 if(confirm("Submit this report? You will not be able to edit it afterward.")){submitQueued=true;lock(true);flush()}};
 setInterval(()=>{if(!initialized)return;account();let s=Math.max(0,Math.floor((Date.now()-state.started*1000)/1000));el("clock").textContent="Elapsed "+Math.floor(s/3600)+":"+String(Math.floor(s/60)%60).padStart(2,"0")+":"+String(s%60).padStart(2,"0");},1000);
 setInterval(()=>{if(initialized&&!submitted&&!stopped){if(inFlight){el("status").textContent="Waiting for server…";post("streamlit:setComponentValue",{value:inFlight,dataType:"json"})}else flush()}},12000);

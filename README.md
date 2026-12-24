@@ -78,5 +78,14 @@ Use a strong instructor password and rotate if disclosed. For a larger deploymen
 
 ## Developer notes
 - `app.py`: Streamlit UI; `storage.py`: database and server-side validation; `editor/index.html`: no-CDN rich text editor and browser activity monitoring; `pdf_export.py`: ReportLab PDF export; `test_core.py`: storage and final PDF test.
-- Run `python -m unittest test_core -v`.
-- The included DejaVu font family allows many scientific symbols in PDFs (see included license). The editor is text focused: images, tables, molecular structure drawing, equation rendering, rubric grading, and Word exports are not implemented. Rich text is sanitized before saving; PDF captures supported formatting.
+- Run `python -m unittest test_core test_media -v`.
+- The included DejaVu font family allows many scientific symbols in PDFs (see included license). Molecular structure drawing, equation rendering, rubric grading, and Word exports are not implemented. Rich text is sanitized before saving; PDF captures supported formatting.
+
+## Figures and tables (v2)
+- Each section has **+ Figure** and **+ Table**. Select a PNG or JPEG from your device using the file picker; clipboard paste and drag/drop remain blocked and logged. Images are resized to at most 1500 px in the browser and compressed as needed (a source file may be up to 10 MB; saved image up to 750 KB). Do not use sensitive or identifiable images without permission.
+- Choose table dimensions (data rows and columns) and click **+ Table**. The first row is a header. Type directly in each cell, including subscripts and units. Click a table cell and use **+ Row**, **+ Column**, **− Row**, or **− Column**. Select a figure/table and use **Remove media** to delete it.
+- Type each caption in the dashed caption field. Figures and tables are independently numbered in report order; figures have captions below and tables above. Captions are required at submission (500 characters maximum).
+- A report supports up to 10 figures and 20 tables; tables have up to 40 rows including the header and 8 columns. Keep cells under 1,000 characters. The report HTML has a 12 MB limit.
+- Media, captions, and data are stored with each draft in its existing database content column. No schema migration is needed. Existing saved submissions remain unchanged. The original PDF embeds figures, table grids and captions; table headers repeat across pages. Instructor preview also includes media.
+- To update your deployment, replace the repository app files with the new contents (including media.py, editor/index.html, storage.py, pdf_export.py, requirements.txt and app.py). Preserve Streamlit Secrets and the existing Neon database configuration.
+- Configuration diagnostics now distinguish invalid or missing settings without revealing their values.
